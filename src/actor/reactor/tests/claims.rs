@@ -123,7 +123,7 @@ fn ownership_is_exclusive_idempotent_and_validated() {
     assert_eq!(reactor.claim_window(wid(1), OTHER, NONE), owned_elsewhere);
     assert_eq!(reactor.release_window(wid(1), OTHER), owned_elsewhere);
     assert_eq!(
-        reactor.claim_window(wid(1), OWNER, WindowClaimFlags::from_bits_retain(2)),
+        reactor.claim_window(wid(1), OWNER, WindowClaimFlags::from_bits_retain(1 << 2)),
         Err("Unsupported window claim flags")
     );
     assert_eq!(
@@ -791,4 +791,164 @@ fn claimed_floating_window_stays_floating_through_minimize_and_admission_changes
     assert_eq!(reactor.windows.workspace_for_window(window), Some(workspace));
     assert!(reactor.test_active_workspace_windows(space).contains(&window));
     reactor.windows.debug_assert_invariants();
+}
+
+const DRAG: WindowClaimFlags = WindowClaimFlags::ALLOW_MODIFIER_DRAG;
+
+fn modifier_press(
+    reactor: &mut Reactor,
+    window: WindowId,
+    button: crate::actor::drag::MouseButton,
+    point: CGPoint,
+    action: crate::common::config::MouseAction,
+) {
+    let server = reactor.test_window_server_id(window);
+    reactor.begin_modifier_drag(window, server, button, point, action);
+}
+
+fn drag_to(apps: &mut Apps, reactor: &mut Reactor, point: CGPoint) {
+    reactor.handle_event(Event::DragMotion(crate::actor::drag::DragMotion { point }));
+    apps.simulate_events();
+}
+
+#[test]
+fn modifier_drag_starts_on_a_claimed_window_only_when_its_owner_allows_it() {
+    use crate::actor::drag::MouseButton::Left;
+    use crate::common::config::MouseAction::{Move, Resize};
+
+    let (apps, mut reactor, _) = settled(2);
+    let at = apps.windows[&wid(1)].frame.mid();
+    reactor.claim_window(wid(1), OWNER, SUPPRESS).unwrap();
+    modifier_press(&mut reactor, wid(1), Left, at, Move);
+    assert!(!reactor.is_in_drag(), "a claim must opt in");
+
+    // Claiming again updates the flags of the existing claim.
+    reactor.claim_window(wid(1), OWNER, SUPPRESS | DRAG).unwrap();
+    reactor.windows.window_mut(wid(1)).unwrap().info.is_resizable = false;
+    modifier_press(&mut reactor, wid(1), Left, at, Resize);
+    assert!(!reactor.is_in_drag(), "resize needs a resizable window");
+
+    modifier_press(&mut reactor, wid(1), Left, at, Move);
+    assert!(reactor.is_in_drag());
+    assert!(!reactor.drag_manager.actor.source().unwrap().tiled);
+}
+
+#[test]
+fn modifier_drag_moves_and_resizes_a_claimed_window_without_arranging_it() {
+    use crate::actor::drag::MouseButton::{Left, Right};
+    use crate::common::config::MouseAction::{Move, Resize};
+
+    let (mut apps, mut reactor, space) = settled(2);
+    reactor.claim_window(wid(1), OWNER, DRAG).unwrap();
+    apps.simulate_until_quiet(&mut reactor);
+    let start = apps.windows[&wid(1)].frame;
+    let offset = |frame: CGRect, dx: f64, dy: f64| {
+        CGRect::new(
+            CGPoint::new(frame.origin.x + dx, frame.origin.y + dy),
+            frame.size,
+        )
+    };
+
+    modifier_press(&mut reactor, wid(1), Left, start.mid(), Move);
+    drag_to(&mut apps, &mut reactor, offset(start, 40., 30.).mid());
+    let moved = offset(start, 40., 30.);
+    assert_eq!(apps.windows[&wid(1)].frame, moved);
+
+    let release =
+        |r: &mut Reactor, button| layout_updates(r, |r| r.handle_event(Event::MouseUp(button)));
+    assert_eq!(release(&mut reactor, Left), 0, "a claimed drop arranges nothing");
+    apps.simulate_until_quiet(&mut reactor);
+    assert!(!reactor.is_in_drag());
+    assert_eq!(
+        apps.windows[&wid(1)].frame,
+        moved,
+        "Rift keeps the dragged frame"
+    );
+    assert!(reactor.windows.claim(wid(1)).is_some());
+    assert_eq!(reactor.windows.workspace_for_window(wid(1)), None);
+    assert_eq!(tiled(&mut reactor, space), vec![wid(2)]);
+
+    let stored = |r: &Reactor| r.windows.window(wid(1)).unwrap().frame_monotonic;
+    assert_eq!(
+        stored(&reactor),
+        moved,
+        "the next drag starts where this one ended"
+    );
+    // Shrink from the bottom-right corner; the top-left edges stay put.
+    let corner = CGPoint::new(moved.max().x - 20., moved.max().y - 20.);
+    modifier_press(&mut reactor, wid(1), Right, corner, Resize);
+    drag_to(
+        &mut apps,
+        &mut reactor,
+        CGPoint::new(corner.x - 50., corner.y - 40.),
+    );
+    let resized = apps.windows[&wid(1)].frame;
+    assert_eq!(resized.origin, moved.origin);
+    assert_eq!(
+        resized.size,
+        CGSize::new(moved.size.width - 50., moved.size.height - 40.)
+    );
+    assert_eq!(release(&mut reactor, Right), 0);
+    assert!(reactor.windows.claim(wid(1)).is_some());
+    assert_eq!(tiled(&mut reactor, space), vec![wid(2)]);
+}
+
+#[test]
+fn cancelling_a_claimed_modifier_drag_leaves_the_window_where_it_was_dragged() {
+    let (mut apps, mut reactor, _) = settled(2);
+    reactor.claim_window(wid(1), OWNER, DRAG).unwrap();
+    apps.simulate_until_quiet(&mut reactor);
+    let start = apps.windows[&wid(1)].frame;
+    let moved = CGRect::new(
+        CGPoint::new(start.origin.x + 40., start.origin.y + 30.),
+        start.size,
+    );
+    modifier_press(
+        &mut reactor,
+        wid(1),
+        crate::actor::drag::MouseButton::Left,
+        start.mid(),
+        crate::common::config::MouseAction::Move,
+    );
+    drag_to(&mut apps, &mut reactor, moved.mid());
+
+    reactor.handle_event(Event::DragCancel);
+    apps.simulate_until_quiet(&mut reactor);
+    assert!(!reactor.is_in_drag());
+    assert_eq!(
+        apps.windows[&wid(1)].frame,
+        moved,
+        "Rift never writes a claimed window back"
+    );
+    assert_eq!(reactor.windows.window(wid(1)).unwrap().frame_monotonic, moved);
+}
+
+#[test]
+fn releasing_a_claim_mid_drag_ends_the_drag_and_hands_the_window_back() {
+    use crate::actor::drag::MouseButton::Left;
+    use crate::common::config::MouseAction::Move;
+
+    for owner_disconnected in [false, true] {
+        let (mut apps, mut reactor, space) = settled(2);
+        reactor.claim_window(wid(1), OWNER, DRAG).unwrap();
+        apps.simulate_until_quiet(&mut reactor);
+        let at = apps.windows[&wid(1)].frame.mid();
+        modifier_press(&mut reactor, wid(1), Left, at, Move);
+        drag_to(&mut apps, &mut reactor, CGPoint::new(at.x + 40., at.y + 30.));
+
+        if owner_disconnected {
+            reactor.release_claims(OWNER);
+        } else {
+            reactor.release_window(wid(1), OWNER).unwrap();
+        }
+        assert!(!reactor.is_in_drag(), "the drag ends with the claim");
+        apps.simulate_until_quiet(&mut reactor);
+        let layout = test_layout(&mut reactor, space, SCREEN);
+        assert_eq!(layout.iter().map(|(wid, _)| *wid).collect::<Vec<_>>(), vec![
+            wid(1),
+            wid(2)
+        ]);
+        assert_eq!(apps.windows[&wid(1)].frame, layout[0].1, "Rift tiles it again");
+        reactor.windows.debug_assert_invariants();
+    }
 }

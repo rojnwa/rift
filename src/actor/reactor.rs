@@ -941,10 +941,12 @@ impl Reactor {
         self.drag_manager.actor.source().is_some_and(|source| source.window == window)
     }
 
+    fn drag_idle(&self) -> bool {
+        !self.is_in_drag() && !self.is_mission_control_active() && !self.refreshes_blocked()
+    }
+
     fn can_start_drag(&self, window: WindowId) -> bool {
-        !self.is_in_drag()
-            && !self.is_mission_control_active()
-            && !self.refreshes_blocked()
+        self.drag_idle()
             && self.windows.is_admitted(window)
             && self.windows.can_place_window(window)
     }
@@ -955,6 +957,49 @@ impl Reactor {
                 || (crate::sys::event::get_mouse_state() == Some(MouseState::Down)
                     && window_server::current_cursor_location()
                         .is_ok_and(|point| super::drag::contains(frame, point, 12.0))))
+    }
+
+    fn begin_modifier_drag(
+        &mut self,
+        window: WindowId,
+        server_id: WindowServerId,
+        button: crate::actor::drag::MouseButton,
+        point: CGPoint,
+        action: MouseAction,
+    ) {
+        let Some(state) = self.windows.window(window) else {
+            return;
+        };
+        // An owner that opted in lends its window to the drag; Rift still never places it.
+        let claimed = self.windows.allows_modifier_drag(window);
+        if !(self.can_start_drag(window) || (claimed && self.drag_idle()))
+            || (action == MouseAction::Resize && !state.info.is_resizable)
+        {
+            return;
+        }
+        let frame = state.frame_monotonic;
+        let min = state.info.min_size.unwrap_or_default();
+        let max = state.info.max_size.unwrap_or_default();
+        let assigned_space = self.assigned_space_for_window_id(window);
+        self.take_drag_authority(window, frame);
+        let space = assigned_space.or_else(|| self.best_space_for_window(&frame, Some(server_id)));
+        let source = crate::actor::drag::DragSource {
+            window,
+            origin_frame: frame,
+            last_frame: frame,
+            origin_space: space,
+            current_space: space,
+            tiled: !claimed && !self.layout_manager.layout_engine.is_window_floating(window),
+        };
+        let action = match action {
+            MouseAction::Move => ModifierDrag::Move(
+                self.move_drag_scene(&source, DragKind::ModifierMove).unwrap_or_default(),
+            ),
+            MouseAction::Resize => ModifierDrag::Resize { min, max },
+            MouseAction::None => return,
+        };
+        self.drag_manager.actor.begin_modifier(source, button, point, action);
+        self.drag_manager.sync_preview();
     }
 
     fn take_drag_authority(&mut self, window: WindowId, frame: CGRect) {
@@ -1971,38 +2016,7 @@ impl Reactor {
                 let Some(window) = self.windows.tracked_window_id(server_id) else {
                     return Ok(());
                 };
-                let Some(state) = self.windows.window(window) else {
-                    return Ok(());
-                };
-                if !self.can_start_drag(window)
-                    || (action == MouseAction::Resize && !state.info.is_resizable)
-                {
-                    return Ok(());
-                }
-                let frame = state.frame_monotonic;
-                let min = state.info.min_size.unwrap_or_default();
-                let max = state.info.max_size.unwrap_or_default();
-                let assigned_space = self.assigned_space_for_window_id(window);
-                self.take_drag_authority(window, frame);
-                let space =
-                    assigned_space.or_else(|| self.best_space_for_window(&frame, Some(server_id)));
-                let source = crate::actor::drag::DragSource {
-                    window,
-                    origin_frame: frame,
-                    last_frame: frame,
-                    origin_space: space,
-                    current_space: space,
-                    tiled: !self.layout_manager.layout_engine.is_window_floating(window),
-                };
-                let action = match action {
-                    MouseAction::Move => ModifierDrag::Move(
-                        self.move_drag_scene(&source, DragKind::ModifierMove).unwrap_or_default(),
-                    ),
-                    MouseAction::Resize => ModifierDrag::Resize { min, max },
-                    MouseAction::None => return Ok(()),
-                };
-                self.drag_manager.actor.begin_modifier(source, button, point, action);
-                self.drag_manager.sync_preview();
+                self.begin_modifier_drag(window, server_id, button, point, action);
                 return Ok(());
             }
             Event::OverviewSelectWorkspace {
@@ -2702,7 +2716,8 @@ impl Reactor {
         if self.refreshes_blocked()
             || (interactive && !self.is_in_drag())
             || (self.is_dragging_window(window) && !interactive)
-            || !self.windows.can_place_window(window)
+            || !(self.windows.can_place_window(window)
+                || (interactive && self.windows.allows_modifier_drag(window)))
         {
             return false;
         }

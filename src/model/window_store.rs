@@ -276,6 +276,16 @@ impl WindowStore {
             })
     }
 
+    pub(crate) fn allows_modifier_drag(&self, wid: WindowId) -> bool {
+        self.record(wid).is_some_and(|record| {
+            !record.ax_invalidated
+                && record.claim.is_some_and(|claim| {
+                    claim.flags.contains(WindowClaimFlags::ALLOW_MODIFIER_DRAG)
+                })
+                && record.state.as_ref().is_some_and(|state| !state.info.is_minimized)
+        })
+    }
+
     /// The window `owner` means by `wid`: its own claim by current, then original, id (an
     /// id reused after a rekey still reaches the claim), otherwise the window tracked as `wid`.
     pub fn resolve_claim_target(&self, owner: ClaimOwner, wid: WindowId) -> Option<WindowId> {
