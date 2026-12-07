@@ -37,6 +37,9 @@ impl Reactor {
         self.drag_manager.release_preview();
         let Some(cancelled) = cancelled else { return };
         let source = cancelled.source;
+        if self.settle_claimed_drag(&source) {
+            return;
+        }
         if cancelled.kind.is_modifier() && !source.tiled && source.last_frame != source.origin_frame
         {
             self.write_window_frame(source.window, source.origin_frame, false, None);
@@ -63,6 +66,9 @@ impl Reactor {
         }
         let source = commit.source;
         let window = source.window;
+        if self.settle_claimed_drag(&source) {
+            return;
+        }
         let Some(workspace) = self.windows.workspace_for_window(window) else {
             return;
         };
@@ -215,5 +221,17 @@ impl Reactor {
             }
             self.request_space_snapshot();
         }
+    }
+
+    /// No layout write follows the drag of a claimed window, and AX drops the notifications of
+    /// drag writes, so its last sample is the only record of where the owner's window is.
+    fn settle_claimed_drag(&mut self, source: &crate::actor::drag::DragSource) -> bool {
+        if !self.windows.is_claimed(source.window) {
+            return false;
+        }
+        if let Some(state) = self.windows.window_mut(source.window) {
+            state.frame_monotonic = source.last_frame;
+        }
+        true
     }
 }

@@ -10,11 +10,11 @@ use crate::{EventKind, RiftCommand, WindowId};
 pub struct WindowClaimFlags(u32);
 
 impl WindowClaimFlags {
+    /// Let Rift's modifier drag move and resize the claimed window.
+    pub const ALLOW_MODIFIER_DRAG: Self = Self(1 << 1);
     const SUPPORTED_BITS: u32 = Self::SUPPRESS_FOCUS_FOLLOWS_MOUSE.0 | Self::ALLOW_MODIFIER_DRAG.0;
     /// Suspend focus follows mouse while the claimed window is focused.
     pub const SUPPRESS_FOCUS_FOLLOWS_MOUSE: Self = Self(1 << 0);
-    /// Let Rift's modifier drag move and resize the claimed window.
-    pub const ALLOW_MODIFIER_DRAG: Self = Self(1 << 1);
 
     pub const fn empty() -> Self { Self(0) }
 
