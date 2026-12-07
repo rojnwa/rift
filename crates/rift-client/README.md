@@ -91,7 +91,8 @@ survives, and requests from the session whose claim ended fail with "Window
 owned by another external manager". Claimed windows report
 `externally_managed: true` in window queries.
 `SUPPRESS_FOCUS_FOLLOWS_MOUSE` pauses focus follows mouse only while the
-claimed window is focused.
+claimed window is focused. `ALLOW_MODIFIER_DRAG` lets Rift's modifier drag
+move and resize the claimed window; Rift still never places it otherwise.
 
 The [owner example](examples/owner.rs) claims one window until it is stopped:
 
