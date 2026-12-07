@@ -922,3 +922,33 @@ fn cancelling_a_claimed_modifier_drag_leaves_the_window_where_it_was_dragged() {
     );
     assert_eq!(reactor.windows.window(wid(1)).unwrap().frame_monotonic, moved);
 }
+
+#[test]
+fn releasing_a_claim_mid_drag_ends_the_drag_and_hands_the_window_back() {
+    use crate::actor::drag::MouseButton::Left;
+    use crate::common::config::MouseAction::Move;
+
+    for owner_disconnected in [false, true] {
+        let (mut apps, mut reactor, space) = settled(2);
+        reactor.claim_window(wid(1), OWNER, DRAG).unwrap();
+        apps.simulate_until_quiet(&mut reactor);
+        let at = apps.windows[&wid(1)].frame.mid();
+        modifier_press(&mut reactor, wid(1), Left, at, Move);
+        drag_to(&mut apps, &mut reactor, CGPoint::new(at.x + 40., at.y + 30.));
+
+        if owner_disconnected {
+            reactor.release_claims(OWNER);
+        } else {
+            reactor.release_window(wid(1), OWNER).unwrap();
+        }
+        assert!(!reactor.is_in_drag(), "the drag ends with the claim");
+        apps.simulate_until_quiet(&mut reactor);
+        let layout = test_layout(&mut reactor, space, SCREEN);
+        assert_eq!(layout.iter().map(|(wid, _)| *wid).collect::<Vec<_>>(), vec![
+            wid(1),
+            wid(2)
+        ]);
+        assert_eq!(apps.windows[&wid(1)].frame, layout[0].1, "Rift tiles it again");
+        reactor.windows.debug_assert_invariants();
+    }
+}

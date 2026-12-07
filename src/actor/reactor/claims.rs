@@ -86,6 +86,11 @@ impl Reactor {
 
     /// Replays normal reconciliation for a released window.
     fn readmit(&mut self, changes: &mut Changes, wid: WindowId) {
+        // Reconciliation skips a window that is being dragged, so end the drag while it is
+        // still claimed and nothing of it is committed.
+        if self.is_dragging_window(wid) {
+            self.cancel_drag(changes);
+        }
         let Some(claim) = self.windows.remove_claim(wid) else {
             return;
         };
